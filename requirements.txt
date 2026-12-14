@@ -1,0 +1,16 @@
+
+streamlit
+pandas
+numpy
+scikit-learn
+joblib
+matplotlib
+seaborn
+plotly
+mysql-connector-python
+argon2-cffi
+pyotp
+qrcode[pil]
+Pillow
+ultralytics
+opencv-python-headless
