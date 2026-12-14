@@ -1,0 +1,33 @@
+
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Secrets and passwords
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+secrets.toml
+*.pem
+*.key
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary files
+*.log
+.DS_Store
+Thumbs.db
+# Local testing files
+test_auth.py
+test_logo.py
+
+# Original large traffic model - keep locally
+models/traffic_model.pkl
