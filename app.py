@@ -23,6 +23,8 @@ import joblib
 import plotly.express as px
 import plotly.graph_objects as go
 from login import show_login
+from security_settings import render_authenticator_card
+from permissions import can_access, is_admin
 import location_store as store
 import report_builder as rb
 import settings_store as sset
@@ -283,6 +285,7 @@ def logout_user():
 
     for key in (
         "username",
+        "role",
         "current_page",
         "totp_setup_pending",
         "totp_pending",
@@ -308,6 +311,8 @@ st.sidebar.markdown(
 )
 
 for i, (label, icon) in enumerate(NAV_ITEMS):
+    if not can_access(label):
+        continue
     st.sidebar.button(
         label,
         key=f"nav_{i}",
@@ -323,7 +328,8 @@ _uname = str(st.session_state.get("username", ""))
 st.sidebar.markdown(
     '<div class="user-wrap"><div class="user-chip">'
     f"{avatar_html(_uname, 38)}"
-    f"<div>Signed in as<br><b>{html.escape(_uname)}</b></div></div></div>",
+    f"<div>Signed in as<br><b>{html.escape(_uname)}</b>"
+    f"<br><small>{'Administrator' if is_admin() else 'User'}</small></div></div></div>",
     unsafe_allow_html=True,
 )
 
@@ -2085,9 +2091,16 @@ def render_settings():
     locations = store.list_locations()
 
     with st.container(key="card_settings"):
-        pref_tab, account_tab, data_tab, about_tab = st.tabs(
-            ["Preferences", "Account", "Data & Storage", "About"]
-        )
+        if is_admin():
+            pref_tab, account_tab, data_tab, about_tab = st.tabs(
+                ["Preferences", "Account", "Data & Storage", "About"]
+            )
+        else:
+            # Normal users do not get the Data & Storage tab (backup / delete).
+            pref_tab, account_tab, about_tab = st.tabs(
+                ["Preferences", "Account", "About"]
+            )
+            data_tab = None
 
         # ----- preferences -----
         with pref_tab:
@@ -2196,86 +2209,92 @@ def render_settings():
                 unsafe_allow_html=True,
             )
             st.write("")
+            render_authenticator_card(
+                st.session_state.get("user_id"), username, section
+            )
+
+            st.write("")
             if st.button(
                 "Sign out", key="settings_logout", icon=":material/logout:", use_container_width=True
             ):
                 logout_user()
 
         # ----- data and storage -----
-        with data_tab:
-            st.markdown(
-                section(
-                    "Data & Storage",
-                    "Everything TRAFFIX saves (locations, camera readings, preferences, profile "
-                    "pictures) lives in one database file.",
-                ),
-                unsafe_allow_html=True,
-            )
-            info = sset.storage_info()
-            m1, m2, m3 = st.columns(3)
-            with m1:
+        if data_tab is not None and is_admin():
+            with data_tab:
                 st.markdown(
-                    kpi_card("Database Size", fmt_size(info["size_bytes"]),
-                             html.escape(info["path"].name), "Storage"),
+                    section(
+                        "Data & Storage",
+                        "Everything TRAFFIX saves (locations, camera readings, preferences, profile "
+                        "pictures) lives in one database file.",
+                    ),
                     unsafe_allow_html=True,
                 )
-            with m2:
-                st.markdown(
-                    kpi_card("Locations", f"{info['locations']:,}", "Saved monitoring points", "Storage"),
-                    unsafe_allow_html=True,
-                )
-            with m3:
-                span = (
-                    f"{rb.fmt_time(info['oldest'])} to {rb.fmt_time(info['newest'])}"
-                    if info["readings"] else "No readings saved yet"
-                )
-                st.markdown(
-                    kpi_card("Camera Readings", f"{info['readings']:,}", span, "Storage"),
-                    unsafe_allow_html=True,
-                )
+                info = sset.storage_info()
+                m1, m2, m3 = st.columns(3)
+                with m1:
+                    st.markdown(
+                        kpi_card("Database Size", fmt_size(info["size_bytes"]),
+                                 html.escape(info["path"].name), "Storage"),
+                        unsafe_allow_html=True,
+                    )
+                with m2:
+                    st.markdown(
+                        kpi_card("Locations", f"{info['locations']:,}", "Saved monitoring points", "Storage"),
+                        unsafe_allow_html=True,
+                    )
+                with m3:
+                    span = (
+                        f"{rb.fmt_time(info['oldest'])} to {rb.fmt_time(info['newest'])}"
+                        if info["readings"] else "No readings saved yet"
+                    )
+                    st.markdown(
+                        kpi_card("Camera Readings", f"{info['readings']:,}", span, "Storage"),
+                        unsafe_allow_html=True,
+                    )
 
-            st.write("")
-            st.markdown(
-                section("Backup", "Download a copy of the whole database. Keep it somewhere safe."),
-                unsafe_allow_html=True,
-            )
-            if info["path"].exists():
-                st.download_button(
-                    "Download database backup",
-                    data=sset.backup_bytes(),
-                    file_name=f"traffix_backup_{datetime.now():%Y%m%d_%H%M}.db",
-                    mime="application/octet-stream",
-                    icon=":material/download:",
+                st.write("")
+                st.markdown(
+                    section("Backup", "Download a copy of the whole database. Keep it somewhere safe."),
+                    unsafe_allow_html=True,
+                )
+                if info["path"].exists():
+                    st.download_button(
+                        "Download database backup",
+                        data=sset.backup_bytes(),
+                        file_name=f"traffix_backup_{datetime.now():%Y%m%d_%H%M}.db",
+                        mime="application/octet-stream",
+                        icon=":material/download:",
+                        use_container_width=True,
+                    )
+
+                st.write("")
+                st.markdown(
+                    section(
+                        "Clear Camera Readings",
+                        "Locations and preferences are kept. Only saved camera readings are removed.",
+                    ),
+                    unsafe_allow_html=True,
+                )
+                scopes = {
+                    "Readings older than 7 days": 7,
+                    "Readings older than 30 days": 30,
+                    "Readings older than 90 days": 90,
+                    "All readings": None,
+                }
+                scope_label = st.selectbox("What to delete", list(scopes.keys()), key="settings_scope")
+                confirm_delete = st.checkbox(
+                    f"Yes, delete: {scope_label.lower()}", key=f"settings_confirm_{scope_label}"
+                )
+                if st.button(
+                    "Delete readings",
+                    key="settings_delete_readings",
+                    disabled=not confirm_delete or info["readings"] == 0,
                     use_container_width=True,
-                )
-
-            st.write("")
-            st.markdown(
-                section(
-                    "Clear Camera Readings",
-                    "Locations and preferences are kept. Only saved camera readings are removed.",
-                ),
-                unsafe_allow_html=True,
-            )
-            scopes = {
-                "Readings older than 7 days": 7,
-                "Readings older than 30 days": 30,
-                "Readings older than 90 days": 90,
-                "All readings": None,
-            }
-            scope_label = st.selectbox("What to delete", list(scopes.keys()), key="settings_scope")
-            confirm_delete = st.checkbox(
-                f"Yes, delete: {scope_label.lower()}", key=f"settings_confirm_{scope_label}"
-            )
-            if st.button(
-                "Delete readings",
-                key="settings_delete_readings",
-                disabled=not confirm_delete or info["readings"] == 0,
-                use_container_width=True,
-            ):
-                removed = sset.delete_readings(scopes[scope_label])
-                settings_flash(f"Deleted {removed:,} reading(s).")
-                st.rerun()
+                ):
+                    removed = sset.delete_readings(scopes[scope_label])
+                    settings_flash(f"Deleted {removed:,} reading(s).")
+                    st.rerun()
 
         # ----- about -----
         with about_tab:
@@ -2317,6 +2336,12 @@ def render_settings():
 
 # ---------------- ROUTER ----------------
 current_page = st.session_state["current_page"]
+
+# Server-side check: hiding the menu is not enough, so block the page itself.
+if not can_access(current_page):
+    st.session_state["current_page"] = "Dashboard"
+    st.error("You do not have permission to open this page. Ask an administrator for access.")
+    st.stop()
 
 if current_page == "Dashboard":
     render_dashboard()

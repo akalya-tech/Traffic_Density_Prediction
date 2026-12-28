@@ -1,45 +1,146 @@
-
 import base64
+import logging
 import re
+import time
 from pathlib import Path
 
 import streamlit as st
 
-from auth import register_user, login_user
+from auth import (
+    register_user,
+    login_user,
+    create_email_otp,
+    verify_email_otp,
+    delete_pending_email_otp,
+    create_password_reset_token,
+    reset_password,
+)
 from db_connection import get_connection
-from totp_service import (
-    get_or_create_totp_secret,
-    generate_qr_code,
-    verify_totp_code
+from permissions import get_user_role
+from totp_service import get_totp_secret, verify_totp_code
+from email_service import (
+    send_email_otp,
+    send_password_reset_email,
 )
 
 
-# --------------------------------------------------
+# ==================================================
 # CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
 LOGO_PATH = Path(__file__).parent / "assets" / "logo.jpg"
 
 
 @st.cache_data
 def get_logo_base64():
     if LOGO_PATH.exists():
-        return base64.b64encode(LOGO_PATH.read_bytes()).decode()
+        return base64.b64encode(LOGO_PATH.read_bytes()).decode("utf-8")
     return None
 
 
-# --------------------------------------------------
-# LOGIN PAGE CSS
-# --------------------------------------------------
+def get_user_profile(user_id):
+    """Fetch the user's account details and always close the connection."""
+    conn = None
+    cursor = None
+
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT username, email, full_name
+            FROM users
+            WHERE id = %s
+            """,
+            (user_id,),
+        )
+        return cursor.fetchone()
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+def clear_pending_auth():
+    for key in (
+        "pending_user_id",
+        "pending_email",
+        "pending_full_name",
+        "pending_username",
+        "pending_email_delivery_failed",
+        "pending_totp_user_id",
+        "auth_notice",
+    ):
+        st.session_state.pop(key, None)
+
+
+def set_pending_auth(user_id, email, full_name=""):
+    st.session_state["pending_user_id"] = user_id
+    st.session_state["pending_email"] = email
+    st.session_state["pending_full_name"] = full_name or ""
+    st.session_state["auth_mode"] = "verify_email"
+
+
+def start_email_verification(user_id, email, full_name=""):
+    """
+    Generate and send an OTP.
+
+    If email delivery fails, remove the unsent OTP so the user is not left
+    with a code they never received. The user can retry from the verification
+    screen.
+    """
+    set_pending_auth(user_id, email, full_name)
+
+    success, otp, message = create_email_otp(user_id)
+    if not success:
+        st.session_state["pending_email_delivery_failed"] = True
+        return False, message
+
+    sent, email_message = send_email_otp(email, otp)
+
+    if not sent:
+        # This helper is included in the refined auth.py.
+        delete_pending_email_otp(user_id)
+        st.session_state["pending_email_delivery_failed"] = True
+        return False, "Email could not be sent. Please try again."
+
+    st.session_state["pending_email_delivery_failed"] = False
+    return True, "Verification code sent to your email."
+
+
+def complete_login(user_id):
+    """Create a normal session after password and email verification."""
+    profile = get_user_profile(user_id)
+
+    if not profile:
+        st.error("Unable to load your account details.")
+        return
+
+    username, _email, full_name = profile
+
+    st.session_state["logged_in"] = True
+    st.session_state["user_id"] = user_id
+    st.session_state["username"] = username
+    st.session_state["full_name"] = full_name or username
+    st.session_state["role"] = get_user_role(user_id)
+
+    clear_pending_auth()
+    st.session_state["auth_mode"] = "login"
+    st.rerun()
+
+
+# ==================================================
+# LOGIN PAGE DESIGN
+# ==================================================
 
 LOGIN_CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
 
 .stApp {
-    background: #f5f3ee;
+    background: #f2f6fc;
 }
 
 header[data-testid="stHeader"] {
@@ -53,13 +154,14 @@ footer {
 .block-container {
     max-width: 1380px;
     padding-top: 2rem;
+    padding-bottom: 2rem;
 }
 
 .st-key-auth_shell {
     background: white;
-    border-radius: 28px;
+    border-radius: 26px;
     overflow: hidden;
-    box-shadow: 0 24px 80px rgba(46,42,31,0.10);
+    box-shadow: 0 24px 80px rgba(15, 35, 70, 0.12);
     font-family: "DM Sans", sans-serif;
 }
 
@@ -68,7 +170,7 @@ footer {
 }
 
 .st-key-auth_shell [data-testid="stColumn"]:last-child {
-    padding: 2.2rem 3rem;
+    padding: 2rem 3rem;
 }
 
 .hero {
@@ -98,14 +200,14 @@ footer {
 }
 
 .brand-name {
-    font-size: 20px;
+    font-size: 21px;
     font-weight: 700;
     color: white;
 }
 
 .hero-title {
     font-size: 38px;
-    font-weight: 600;
+    font-weight: 700;
     line-height: 1.2;
     color: white;
 }
@@ -114,145 +216,116 @@ footer {
     margin-top: 1.5rem;
     font-size: 16px;
     line-height: 1.7;
-    color: rgba(255,255,255,.75);
+    color: rgba(255,255,255,.8);
 }
 
 .hero-pill {
+    display: inline-block;
     margin-bottom: 2rem;
-    padding: 12px;
+    padding: 12px 16px;
     border-radius: 14px;
-    background: #07387f;
+    background: rgba(255,255,255,.14);
     font-size: 12px;
     color: white;
 }
 
 .hero-footer {
     font-size: 12px;
-    color: rgba(255,255,255,.6);
+    color: rgba(255,255,255,.65);
 }
 
 .eyebrow {
-    margin-top: 1.5rem;
-    font-size: 14px;
-    font-weight: 600;
-    color: #87847b;
+    margin-top: 1rem;
+    font-size: 13px;
+    font-weight: 700;
+    color: #1476d4;
 }
 
 .form-title {
-    font-size: 36px;
+    font-size: 32px;
     font-weight: 700;
-    color: #20201e;
+    color: #14233c;
 }
 
 .form-sub {
-    margin-bottom: 1.5rem;
+    margin-bottom: 1.2rem;
     font-size: 14px;
-    color: #77746c;
+    color: #718096;
 }
 
 .st-key-auth_shell label p {
-    color: #20201e !important;
+    color: #26364d !important;
     font-weight: 600;
 }
 
-/* Input boxes */
 .st-key-auth_shell div[data-baseweb="input"] {
-    height: 48px;
-    background: #fcfbf9;
-    border: 1px solid #ddd9d0;
-    border-radius: 12px;
+    min-height: 46px;
+    background: #f8faff;
+    border: 1px solid #dce5f1;
+    border-radius: 11px;
 }
 
 .st-key-auth_shell div[data-baseweb="input"]:focus-within {
-    border-color: #22221f;
-    background: #ffffff;
+    border-color: #1685e8;
+    background: white;
 }
 
 .st-key-auth_shell div[data-baseweb="input"] > div {
     background: transparent;
 }
 
-.st-key-auth_shell div[data-baseweb="base-input"] {
-    height: 100% !important;
-    background: transparent !important;
-}
-
 .st-key-auth_shell input {
-    height: 100% !important;
-    line-height: 1.2 !important;
-    padding: 0 1rem !important;
-    background: transparent !important;
-    color: #20201e !important;
-    -webkit-text-fill-color: #20201e !important;
-    caret-color: #20201e !important;
+    color: #14233c !important;
+    -webkit-text-fill-color: #14233c !important;
+    caret-color: #14233c !important;
 }
 
 .st-key-auth_shell input::placeholder {
-    color: #aaa69d !important;
-    -webkit-text-fill-color: #aaa69d !important;
+    color: #9aa8bb !important;
+    -webkit-text-fill-color: #9aa8bb !important;
     opacity: 1 !important;
 }
 
-.st-key-auth_shell div[data-baseweb="input"] button {
-    background: transparent;
-    color: #858178;
-}
-
-.st-key-auth_shell div[data-baseweb="input"] button svg {
-    fill: #858178;
-}
-
-.st-key-auth_shell input:-webkit-autofill,
-.st-key-auth_shell input:-webkit-autofill:focus {
-    -webkit-box-shadow: 0 0 0 1000px #fcfbf9 inset !important;
-    -webkit-text-fill-color: #20201e !important;
-}
-
-/* Buttons */
 .st-key-auth_shell [data-testid="stFormSubmitButton"] button {
     width: 100%;
-    height: 48px;
+    min-height: 46px;
     border: none;
-    border-radius: 12px;
-    background: #22221f;
+    border-radius: 11px;
+    background: #086bc5;
 }
 
 .st-key-auth_shell [data-testid="stFormSubmitButton"] button:hover {
-    background: #343430;
+    background: #07549b;
 }
 
 .st-key-auth_shell [data-testid="stFormSubmitButton"] button p {
     color: white;
-    font-weight: 600;
-}
-
-.st-key-switch_mode {
-    margin-top: 1rem;
-}
-
-.st-key-switch_mode button {
-    background: transparent;
-    border: none;
-}
-
-.st-key-switch_mode button p {
-    color: #20201e;
-    font-weight: 600;
+    font-weight: 700;
 }
 
 .st-key-auth_shell [data-testid="stAlert"] p {
-    color: #20201e;
+    color: #26364d;
+}
+
+.st-key-auth_shell .stButton button {
+    border-radius: 10px;
+}
+
+@media (max-width: 850px) {
+    .hero {
+        min-height: 300px;
+        padding: 2rem;
+    }
 }
 </style>
 """
 
 
-# --------------------------------------------------
-# HERO SECTION
-# --------------------------------------------------
+# ==================================================
+# LEFT HERO PANEL
+# ==================================================
 
-def _hero_html():
-
+def hero_html():
     logo = get_logo_base64()
 
     logo_tag = (
@@ -284,419 +357,499 @@ def _hero_html():
     )
 
 
-# --------------------------------------------------
-# PAGE HEADING
-# --------------------------------------------------
-
-def _heading(eyebrow, title, subtitle):
-
+def heading(eyebrow, title, subtitle):
     st.markdown(
         f'<div class="eyebrow">{eyebrow}</div>'
         f'<div class="form-title">{title}</div>'
         f'<div class="form-sub">{subtitle}</div>',
-        unsafe_allow_html=True
+        unsafe_allow_html=True,
     )
 
 
-# --------------------------------------------------
-# SWITCH LOGIN / REGISTER
-# --------------------------------------------------
+# ==================================================
+# LOGIN
+# ==================================================
 
-def _switch_mode():
-
-    current = st.session_state.get("auth_mode", "login")
-
-    st.session_state["auth_mode"] = (
-        "register" if current == "login" else "login"
-    )
-
-
-# --------------------------------------------------
-# GET AUTHENTICATOR STATUS
-# --------------------------------------------------
-
-def get_totp_status(user_id):
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    try:
-        cursor.execute(
-            """
-            SELECT totp_enabled
-            FROM users
-            WHERE id = %s
-            """,
-            (user_id,)
-        )
-
-        result = cursor.fetchone()
-
-        if result is None:
-            return False
-
-        return bool(result[0])
-
-    finally:
-        cursor.close()
-        conn.close()
-
-
-def enable_totp(user_id):
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    try:
-        cursor.execute(
-            """
-            UPDATE users
-            SET totp_enabled = TRUE
-            WHERE id = %s
-            """,
-            (user_id,)
-        )
-
-        conn.commit()
-
-    except Exception:
-        conn.rollback()
-        raise
-
-    finally:
-        cursor.close()
-        conn.close()
-
-
-def clear_totp_session():
-
-    for key in [
-        "totp_setup_pending",
-        "totp_pending",
-        "pending_user_id",
-        "pending_username"
-    ]:
-        st.session_state.pop(key, None)
-
-
-# --------------------------------------------------
-# LOGIN FORM - STEP 1
-# --------------------------------------------------
-
-def _login_form():
-
-    _heading(
-        "Welcome back",
+def login_form():
+    heading(
+        "WELCOME BACK",
         "Sign in to TRAFFIX",
-        "Enter your username and password."
+        "Enter your username or email and password.",
     )
 
     with st.form("login_form", border=False):
-
-        username = st.text_input(
-            "Username",
-            placeholder="Enter your username"
+        identifier = st.text_input(
+            "Username or email",
+            placeholder="Enter username or email",
         )
-
         password = st.text_input(
             "Password",
             type="password",
-            placeholder="Enter your password"
+            placeholder="Enter your password",
         )
-
         submitted = st.form_submit_button(
             "Sign in",
-            use_container_width=True
+            use_container_width=True,
         )
 
-    if submitted:
+    if not submitted:
+        return
 
-        if not username or not password:
-            st.warning("Please enter your username and password.")
-            return
-
-        success, user_id, mobile_number = login_user(
-            username, password
-        )
-
-        if not success:
-            st.error("Invalid username or password.")
-            return
-
-        try:
-            st.session_state["pending_user_id"] = user_id
-            st.session_state["pending_username"] = username
-
-            if get_totp_status(user_id):
-
-                st.session_state["totp_pending"] = True
-
-            else:
-
-                # First-time authenticator setup
-                st.session_state["totp_setup_pending"] = True
-
-            st.rerun()
-
-        except Exception:
-            clear_totp_session()
-            st.error("Unable to start authenticator verification.")
-
-
-# --------------------------------------------------
-# FIRST-TIME AUTHENTICATOR SETUP
-# --------------------------------------------------
-
-def _authenticator_setup():
-
-    _heading(
-        "Account security",
-        "Set up Google Authenticator",
-        "Connect your mobile authenticator app to TRAFFIX."
-    )
-
-    user_id = st.session_state["pending_user_id"]
-    username = st.session_state["pending_username"]
+    if not identifier.strip() or not password:
+        st.warning("Please enter your username/email and password.")
+        return
 
     try:
-        secret = get_or_create_totp_secret(user_id)
+        success, user_id, _full_name, message = login_user(
+            identifier.strip(),
+            password,
+        )
 
-        if not secret:
-            st.error("Unable to create authenticator secret.")
-            return
-
-        qr_image = generate_qr_code(username, secret)
-
-        st.write("Follow these steps:")
-
-        st.write("1. Install Google Authenticator on your phone.")
-
-        st.write("2. Open the app and tap the + button.")
-
-        st.write("3. Select Scan a QR code.")
-
-        st.write("4. Scan the QR code shown below.")
-
-        st.image(qr_image, width=220)
-
-        with st.form("totp_setup_form", border=False):
-
-            code = st.text_input(
-                "Enter your 6-digit authenticator code",
-                max_chars=6,
-                placeholder="Enter verification code"
-            )
-
-            submitted = st.form_submit_button(
-                "Verify and Enable",
-                use_container_width=True
-            )
-
-        if submitted:
-
-            if not verify_totp_code(secret, code.strip()):
-                st.error("Invalid code. Please try again.")
+        if success:
+            # Password and email are correct. If this user turned on Google
+            # Authenticator in Settings, ask for the code before signing in.
+            # (If the lookup fails we fall into the except below and the user
+            # is NOT signed in: it fails closed, never open.)
+            if get_totp_secret(user_id):
+                st.session_state["pending_totp_user_id"] = user_id
+                st.session_state["auth_mode"] = "totp_verify"
+                st.rerun()
                 return
 
-            enable_totp(user_id)
-
-            st.session_state["logged_in"] = True
-            st.session_state["username"] = username
-
-            clear_totp_session()
-
-            st.success("Google Authenticator enabled successfully!")
-            st.rerun()
-
-    except Exception:
-        st.error("Authenticator setup failed. Please try again.")
-
-
-# --------------------------------------------------
-# AUTHENTICATOR LOGIN - STEP 2
-# --------------------------------------------------
-
-def _authenticator_login():
-
-    _heading(
-        "Two-factor authentication",
-        "Verify your identity",
-        "Open Google Authenticator and enter your current code."
-    )
-
-    with st.form("totp_login_form", border=False):
-
-        code = st.text_input(
-            "6-digit verification code",
-            max_chars=6,
-            placeholder="Enter authenticator code"
-        )
-
-        submitted = st.form_submit_button(
-            "Verify Login",
-            use_container_width=True
-        )
-
-    if submitted:
-
-        if not code.isdigit() or len(code) != 6:
-            st.warning("Please enter a valid six-digit code.")
+            complete_login(user_id)
             return
 
-        user_id = st.session_state["pending_user_id"]
-        username = st.session_state["pending_username"]
+        if user_id:
+            # login_user returns a user_id only when the password was correct
+            # but the email has not yet been verified.
+            profile = get_user_profile(user_id)
+            if not profile:
+                st.error("Unable to load your account details.")
+                return
 
-        try:
-            secret = get_or_create_totp_secret(user_id)
+            username, email, saved_name = profile
+            sent, info = start_email_verification(
+                user_id,
+                email,
+                saved_name or username,
+            )
 
-            if secret and verify_totp_code(secret, code.strip()):
+            # start_email_verification already switched to the verification
+            # screen. Rerun so the user sees it (with a warning if the email
+            # failed) instead of a half-updated login page.
+            st.rerun()
+            return
 
-                st.session_state["logged_in"] = True
-                st.session_state["username"] = username
+        st.error(message or "Invalid username/email or password.")
 
-                clear_totp_session()
-
-                st.success("Authenticator verification successful!")
-                st.rerun()
-
-            else:
-                st.error("Incorrect or expired authenticator code.")
-
-        except Exception:
-            st.error("Unable to verify the authenticator code.")
+    except Exception:
+        st.error("Login failed. Please try again.")
 
 
-# --------------------------------------------------
-# REGISTRATION FORM
-# --------------------------------------------------
+# ==================================================
+# REGISTRATION
+# ==================================================
 
-def _register_form():
-
-    _heading(
-        "Get started",
+def register_form():
+    heading(
+        "GET STARTED",
         "Create your account",
-        "Register to use the TRAFFIX traffic dashboard."
+        "Register to access the TRAFFIX traffic dashboard.",
     )
 
     with st.form("register_form", border=False):
-
-        new_username = st.text_input(
-            "Username",
-            placeholder="Choose a username"
+        full_name = st.text_input(
+            "Full Name",
+            placeholder="Enter your full name",
         )
-
+        username = st.text_input(
+            "Username",
+            placeholder="Choose a username",
+        )
         email = st.text_input(
             "Email address",
-            placeholder="you@example.com"
+            placeholder="you@example.com",
         )
-
-        new_password = st.text_input(
+        password = st.text_input(
             "Password",
             type="password",
-            placeholder="Minimum 8 characters"
+            placeholder="Minimum 8 characters",
         )
-
         confirm_password = st.text_input(
             "Confirm password",
             type="password",
-            placeholder="Re-enter your password"
+            placeholder="Re-enter your password",
         )
-
         submitted = st.form_submit_button(
             "Create account",
-            use_container_width=True
+            use_container_width=True,
+        )
+
+    if not submitted:
+        return
+
+    full_name = full_name.strip()
+    username = username.strip()
+    email = email.strip().lower()
+
+    if not all((full_name, username, email, password, confirm_password)):
+        st.warning("Please fill in all fields.")
+        return
+
+    if not EMAIL_PATTERN.match(email):
+        st.error("Enter a valid email address.")
+        return
+
+    if len(password) < 8:
+        st.error("Password must contain at least 8 characters.")
+        return
+
+    if password != confirm_password:
+        st.error("Passwords do not match.")
+        return
+
+    try:
+        success, user_id, message = register_user(
+            full_name,
+            username,
+            email,
+            password,
+        )
+
+        if not success:
+            st.error(message)
+            return
+
+        start_email_verification(user_id, email, full_name)
+
+        # Success or failure, go to the verification screen now. If the email
+        # failed, that screen shows a warning and a working Resend button.
+        st.rerun()
+
+    except Exception:
+        st.error("Registration failed. Please try again.")
+
+
+# ==================================================
+# EMAIL OTP VERIFICATION
+# ==================================================
+
+def email_verification_form():
+    email = st.session_state.get("pending_email", "")
+    user_id = st.session_state.get("pending_user_id")
+
+    heading(
+        "EMAIL VERIFICATION",
+        "Verify your email",
+        "Enter the six-digit code sent to your email address.",
+    )
+
+    if not user_id or not email:
+        st.error("Verification session not found. Please sign in again.")
+        if st.button("Back to sign in", key="missing_verify_back"):
+            clear_pending_auth()
+            st.session_state["auth_mode"] = "login"
+            st.rerun()
+        return
+
+    if st.session_state.get("pending_email_delivery_failed"):
+        st.warning(
+            "The verification email was not sent. "
+            "Use the resend button below to try again."
+        )
+    else:
+        st.info(f"Verification code sent to: {email}")
+
+    with st.form("email_otp_form", border=False):
+        entered_otp = st.text_input(
+            "Six-digit verification code",
+            max_chars=6,
+            placeholder="Enter your OTP",
+        )
+        submitted = st.form_submit_button(
+            "Verify email",
+            use_container_width=True,
         )
 
     if submitted:
+        if not entered_otp.isdigit() or len(entered_otp) != 6:
+            st.warning("Enter a valid six-digit code.")
+            return
 
-        if not all([
-            new_username,
-            email,
-            new_password,
-            confirm_password
-        ]):
-            st.warning("Please fill in all fields.")
-
-        elif not EMAIL_PATTERN.match(email):
-            st.error("Enter a valid email address.")
-
-        elif len(new_password) < 8:
-            st.error("Password must contain at least 8 characters.")
-
-        elif new_password != confirm_password:
-            st.error("Passwords do not match.")
-
-        else:
-
-            success, message = register_user(
-                new_username,
-                email,
-                new_password
-            )
+        try:
+            success, message = verify_email_otp(user_id, entered_otp.strip())
 
             if success:
-                st.success(message)
-                st.info(
-                    "Your account is ready. Sign in to set up "
-                    "Google Authenticator."
-                )
-
+                clear_pending_auth()
+                st.session_state["auth_mode"] = "login"
+                st.success("Email verified successfully! Please sign in.")
+                st.rerun()
             else:
                 st.error(message)
+        except Exception:
+            st.error("Email verification failed. Please try again.")
 
-
-# --------------------------------------------------
-# MAIN LOGIN PAGE
-# --------------------------------------------------
-
-def show_login():
-
-    st.session_state.setdefault("auth_mode", "login")
-
-    st.markdown(
-        LOGIN_CSS,
-        unsafe_allow_html=True
-    )
-
-    with st.container(key="auth_shell"):
-
-        left, right = st.columns(
-            [1.04, 0.96],
-            gap="small"
-        )
-
-        with left:
-            st.markdown(
-                _hero_html(),
-                unsafe_allow_html=True
+    if st.button("Resend verification code", key="resend_email_otp"):
+        try:
+            sent, message = start_email_verification(
+                user_id,
+                email,
+                st.session_state.get("pending_full_name", ""),
             )
 
+            if sent:
+                st.success(message)
+                st.rerun()
+            else:
+                st.warning(message)
+        except Exception:
+            st.error("Unable to resend the verification code.")
+
+    if st.button("Back to sign in", key="back_from_verify"):
+        clear_pending_auth()
+        st.session_state["auth_mode"] = "login"
+        st.rerun()
+
+
+# ==================================================
+# AUTHENTICATOR CODE (ONLY FOR USERS WHO ENABLED IT)
+# ==================================================
+
+TOTP_MAX_FAILS = 5
+TOTP_LOCK_SECONDS = 60
+
+
+def totp_verify_form():
+    user_id = st.session_state.get("pending_totp_user_id")
+
+    heading(
+        "TWO-STEP VERIFICATION",
+        "Enter your authenticator code",
+        "Open Google Authenticator and enter the 6-digit code for TRAFFIX.",
+    )
+
+    if not user_id:
+        st.error("Sign-in session not found. Please sign in again.")
+        if st.button("Back to sign in", key="missing_totp_back"):
+            clear_pending_auth()
+            st.session_state["auth_mode"] = "login"
+            st.rerun()
+        return
+
+    locked = max(0, int(st.session_state.get("login_totp_lock_until", 0) - time.time()))
+    if locked:
+        st.warning(f"Too many wrong codes. Try again in {locked} seconds.")
+
+    with st.form("login_totp_form", border=False):
+        code = st.text_input(
+            "6-digit code",
+            max_chars=6,
+            placeholder="123456",
+        )
+        submitted = st.form_submit_button(
+            "Verify and sign in",
+            use_container_width=True,
+        )
+
+    if submitted and not locked:
+        code = code.strip()
+
+        if not (code.isdigit() and len(code) == 6):
+            st.warning("Enter the 6-digit code from the app.")
+        else:
+            try:
+                secret = get_totp_secret(user_id)
+
+                if secret and not verify_totp_code(secret, code):
+                    fails = st.session_state.get("login_totp_fails", 0) + 1
+                    if fails >= TOTP_MAX_FAILS:
+                        st.session_state["login_totp_lock_until"] = (
+                            time.time() + TOTP_LOCK_SECONDS
+                        )
+                        fails = 0
+                    st.session_state["login_totp_fails"] = fails
+                    st.error("That code is not correct. Wait for a new code and try again.")
+                else:
+                    st.session_state.pop("login_totp_fails", None)
+                    st.session_state.pop("login_totp_lock_until", None)
+                    complete_login(user_id)
+                    return
+            except Exception:
+                st.error("Could not verify the code. Please try again.")
+
+    if st.button("Back to sign in", key="back_from_totp"):
+        clear_pending_auth()
+        st.session_state["auth_mode"] = "login"
+        st.rerun()
+
+
+# ==================================================
+# FORGOT PASSWORD
+# ==================================================
+
+def forgot_password_form():
+    heading(
+        "ACCOUNT RECOVERY",
+        "Forgot password?",
+        "Enter your registered email address to request a reset link.",
+    )
+
+    with st.form("forgot_password_form", border=False):
+        email = st.text_input(
+            "Registered email address",
+            placeholder="you@example.com",
+        )
+        submitted = st.form_submit_button(
+            "Send reset link",
+            use_container_width=True,
+        )
+
+    if submitted:
+        email = email.strip().lower()
+
+        if not EMAIL_PATTERN.match(email):
+            st.warning("Enter a valid email address.")
+            return
+
+        # Keep the same user-facing response whether the email exists,
+        # token creation fails, or the email provider is unavailable.
+        try:
+            token = create_password_reset_token(email)
+            if token:
+                sent, detail = send_password_reset_email(email, token)
+                if not sent:
+                    logging.getLogger("traffix.email").error(
+                        "Password reset email failed: %s", detail
+                    )
+        except Exception as exc:
+            logging.getLogger("traffix.email").error(
+                "Password reset error: %s", type(exc).__name__
+            )
+
+        st.success(
+            "If an account exists for that email, "
+            "a password reset link will be sent."
+        )
+
+    if st.button("Back to sign in", key="back_from_forgot"):
+        st.session_state["auth_mode"] = "login"
+        st.rerun()
+
+
+# ==================================================
+# RESET PASSWORD
+# ==================================================
+
+def reset_password_form(token):
+    heading(
+        "ACCOUNT RECOVERY",
+        "Create a new password",
+        "Choose a new password for your TRAFFIX account.",
+    )
+
+    with st.form("reset_password_form", border=False):
+        new_password = st.text_input(
+            "New password",
+            type="password",
+            placeholder="Minimum 8 characters",
+        )
+        confirm_password = st.text_input(
+            "Confirm new password",
+            type="password",
+            placeholder="Re-enter your new password",
+        )
+        submitted = st.form_submit_button(
+            "Reset password",
+            use_container_width=True,
+        )
+
+    if not submitted:
+        return
+
+    if not new_password or not confirm_password:
+        st.warning("Please fill in both password fields.")
+        return
+
+    if len(new_password) < 8:
+        st.error("Password must contain at least 8 characters.")
+        return
+
+    if new_password != confirm_password:
+        st.error("Passwords do not match.")
+        return
+
+    try:
+        success, message = reset_password(token, new_password)
+
+        if success:
+            st.query_params.clear()
+            st.session_state["auth_mode"] = "login"
+            st.success(
+                "Password reset successfully. "
+                "Please sign in with your new password."
+            )
+            st.rerun()
+        else:
+            st.error(message)
+    except Exception:
+        st.error("Unable to reset your password. Please try again.")
+
+
+# ==================================================
+# MAIN AUTHENTICATION PAGE
+# ==================================================
+
+def show_login():
+    st.session_state.setdefault("auth_mode", "login")
+
+    st.markdown(LOGIN_CSS, unsafe_allow_html=True)
+
+    reset_token = st.query_params.get("reset")
+
+    with st.container(key="auth_shell"):
+        left, right = st.columns([1.04, 0.96], gap="small")
+
+        with left:
+            st.markdown(hero_html(), unsafe_allow_html=True)
+
         with right:
+            if reset_token:
+                reset_password_form(reset_token)
+                return
 
-            if st.session_state.get("totp_setup_pending", False):
+            mode = st.session_state.get("auth_mode", "login")
 
-                _authenticator_setup()
+            if mode == "login":
+                login_form()
 
-            elif st.session_state.get("totp_pending", False):
-
-                _authenticator_login()
-
-            elif st.session_state["auth_mode"] == "login":
-
-                _login_form()
-
+                st.button(
+                    "Forgot password?",
+                    key="forgot_password_button",
+                    on_click=lambda: st.session_state.update(auth_mode="forgot"),
+                )
                 st.button(
                     "New to TRAFFIX? Create an account",
-                    key="switch_mode",
-                    on_click=_switch_mode
+                    key="switch_to_register",
+                    on_click=lambda: st.session_state.update(auth_mode="register"),
                 )
 
-            else:
-
-                _register_form()
-
+            elif mode == "register":
+                register_form()
                 st.button(
                     "Already have an account? Sign in",
-                    key="switch_mode",
-                    on_click=_switch_mode
+                    key="switch_to_login",
+                    on_click=lambda: st.session_state.update(auth_mode="login"),
                 )
+
+            elif mode == "verify_email":
+                email_verification_form()
+
+            elif mode == "totp_verify":
+                totp_verify_form()
+
+            elif mode == "forgot":
+                forgot_password_form()
+
+            else:
+                st.session_state["auth_mode"] = "login"
+                st.rerun()

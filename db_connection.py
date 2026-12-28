@@ -4,13 +4,12 @@ import streamlit as st
 
 
 def get_connection():
-    mysql_config = st.secrets["mysql"]
+    config = st.secrets["mysql"]
 
-    connection = mysql.connector.connect(
-        host=mysql_config["host"],
-        user=mysql_config["user"],
-        password=mysql_config["password"],
-        database=mysql_config["database"]
+    return mysql.connector.connect(
+        host=config["host"],
+        port=3306,
+        user=config["user"],
+        password=config["password"],
+        database=config["database"]
     )
-
-    return connection
