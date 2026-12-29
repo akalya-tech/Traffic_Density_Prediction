@@ -258,26 +258,38 @@ footer {
     font-weight: 600;
 }
 
-.st-key-auth_shell div[data-baseweb="input"] {
+/* Both selectors on purpose: older Streamlit draws the box as a BaseWeb input,
+   newer Streamlit (no BaseWeb) uses stTextInputRootElement. */
+.st-key-auth_shell div[data-baseweb="input"],
+.st-key-auth_shell [data-testid="stTextInputRootElement"] {
     min-height: 46px;
-    background: #f8faff;
-    border: 1px solid #dce5f1;
+    background: #f8faff !important;
+    border: 1px solid #dce5f1 !important;
     border-radius: 11px;
 }
 
-.st-key-auth_shell div[data-baseweb="input"]:focus-within {
-    border-color: #1685e8;
-    background: white;
+.st-key-auth_shell div[data-baseweb="input"]:focus-within,
+.st-key-auth_shell [data-testid="stTextInputRootElement"]:focus-within {
+    border-color: #1685e8 !important;
+    background: white !important;
 }
 
-.st-key-auth_shell div[data-baseweb="input"] > div {
-    background: transparent;
+.st-key-auth_shell div[data-baseweb="input"] > div,
+.st-key-auth_shell [data-testid="stTextInputRootElement"] > div {
+    background: transparent !important;
 }
 
 .st-key-auth_shell input {
+    background: transparent !important;
     color: #14233c !important;
     -webkit-text-fill-color: #14233c !important;
     caret-color: #14233c !important;
+}
+
+/* Browser autofill must not repaint the box */
+.st-key-auth_shell input:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 1000px #f8faff inset !important;
+    -webkit-text-fill-color: #14233c !important;
 }
 
 .st-key-auth_shell input::placeholder {
