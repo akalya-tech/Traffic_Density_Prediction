@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import logging
 import secrets
 from datetime import datetime, timedelta
 
@@ -12,6 +13,26 @@ from argon2.exceptions import (
 )
 
 from db_connection import get_connection
+from mysql.connector import Error as MySQLError
+
+_log = logging.getLogger("traffix.auth")
+
+# MySQL error numbers that mean "cannot reach / not allowed into the database"
+_CONNECTION_ERRNOS = {1044, 1045, 1049, 2002, 2003, 2005, 2006, 2013, 2026, 2055}
+DB_UNAVAILABLE_MSG = "Cannot connect to the account database. Please try again later."
+
+
+def _log_failure(where, exc):
+    """Write the cause to the server log: error type and MySQL error number
+    only. Never passwords, codes, tokens or secrets."""
+    _log.error("%s failed: %s (mysql errno=%s)", where, type(exc).__name__, getattr(exc, "errno", None))
+
+
+def _db_unavailable(exc):
+    name = type(exc).__name__
+    if name in ("StreamlitSecretNotFoundError", "KeyError"):
+        return True
+    return isinstance(exc, MySQLError) and getattr(exc, "errno", None) in _CONNECTION_ERRNOS
 
 
 # PasswordHasher uses Argon2id by default.
@@ -89,6 +110,10 @@ def register_user(full_name, username, email, password):
 
         if getattr(exc, "errno", None) == 1062:
             return False, None, "Username, email, or mobile number already exists."
+
+        _log_failure("register_user", exc)
+        if _db_unavailable(exc):
+            return False, None, DB_UNAVAILABLE_MSG
 
         return False, None, "Registration failed. Please try again."
 
@@ -185,9 +210,12 @@ def create_email_otp(user_id, is_resend=False):
         conn.commit()
         return True, otp, "OTP generated successfully."
 
-    except Exception:
+    except Exception as exc:
         if conn:
             conn.rollback()
+        _log_failure("create_email_otp", exc)
+        if _db_unavailable(exc):
+            return False, None, DB_UNAVAILABLE_MSG
         return False, None, "Could not generate verification code. Check the database and OTP secret."
 
     finally:
@@ -214,9 +242,10 @@ def delete_pending_email_otp(user_id):
         )
         conn.commit()
         return True
-    except Exception:
+    except Exception as exc:
         if conn:
             conn.rollback()
+        _log_failure("delete_pending_email_otp", exc)
         return False
     finally:
         if cursor:
@@ -314,9 +343,12 @@ def verify_email_otp(user_id, entered_otp):
         conn.commit()
         return True, "Email verified successfully."
 
-    except Exception:
+    except Exception as exc:
         if conn:
             conn.rollback()
+        _log_failure("verify_email_otp", exc)
+        if _db_unavailable(exc):
+            return False, DB_UNAVAILABLE_MSG
         return False, "Email verification failed. Please try again."
 
     finally:
@@ -449,9 +481,10 @@ def create_password_reset_token(email):
         conn.commit()
         return token
 
-    except Exception:
+    except Exception as exc:
         if conn:
             conn.rollback()
+        _log_failure("create_password_reset_token", exc)
         return None
 
     finally:
@@ -524,9 +557,12 @@ def reset_password(token, new_password):
         conn.commit()
         return True, "Password reset successfully. Please log in."
 
-    except Exception:
+    except Exception as exc:
         if conn:
             conn.rollback()
+        _log_failure("reset_password", exc)
+        if _db_unavailable(exc):
+            return False, DB_UNAVAILABLE_MSG
         return False, "Could not reset password. Please try again."
 
     finally:
