@@ -7,17 +7,20 @@ from pathlib import Path
 
 import streamlit as st
 from PIL import Image, ImageOps
+
 import sklearn
-st.write("Cloud scikit-learn version:", sklearn.__version__)
+
 BASE_DIR = Path(__file__).parent
 logo = Image.open(BASE_DIR / "assets" / "logo.jpg")
 
-# PAGE CONFIG: first Streamlit command, called only once
+# PAGE CONFIG: first Streamlit command
 st.set_page_config(
     page_title="TRAFFIX | Smart Traffic System",
     page_icon=logo,
     layout="wide"
 )
+
+st.write("Cloud scikit-learn version:", sklearn.__version__)
 
 import pandas as pd
 import joblib
