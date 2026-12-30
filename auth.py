@@ -275,7 +275,8 @@ def verify_email_otp(user_id, entered_otp):
         # Lock the OTP row while checking attempts and updating its state.
         cursor.execute(
             """
-            SELECT id, otp_hash, expires_at, attempts
+            SELECT id, otp_hash, expires_at, attempts,
+                   (NOW() > expires_at) AS is_expired
             FROM email_otp_verifications
             WHERE user_id = %s
             ORDER BY id DESC
@@ -290,7 +291,7 @@ def verify_email_otp(user_id, entered_otp):
             conn.rollback()
             return False, "No active verification code. Request a new one."
 
-        otp_id, stored_hash, expires_at, attempts = record
+        otp_id, stored_hash, expires_at, attempts, is_expired = record
 
         if attempts is None:
             attempts = 0
@@ -299,7 +300,10 @@ def verify_email_otp(user_id, entered_otp):
             conn.rollback()
             return False, "Too many incorrect attempts. Request a new code."
 
-        if datetime.now() > expires_at:
+        # Expiry is decided by the DATABASE clock (the same clock that wrote
+        # expires_at). Never compare it with this PC's clock: TiDB Cloud runs
+        # on UTC, a PC in India is 5.5 hours ahead, so every code looked expired.
+        if is_expired:
             cursor.execute(
                 "DELETE FROM email_otp_verifications WHERE id = %s",
                 (otp_id,),
@@ -514,7 +518,7 @@ def reset_password(token, new_password):
 
         cursor.execute(
             """
-            SELECT id, user_id, expires_at
+            SELECT id, user_id, expires_at, (NOW() > expires_at) AS is_expired
             FROM password_reset_tokens
             WHERE token_hash = %s AND used_at IS NULL
             LIMIT 1
@@ -528,9 +532,9 @@ def reset_password(token, new_password):
             conn.rollback()
             return False, "Invalid or already used reset link."
 
-        token_id, user_id, expires_at = record
+        token_id, user_id, expires_at, is_expired = record
 
-        if datetime.now() > expires_at:
+        if is_expired:          # database clock, see verify_email_otp
             conn.rollback()
             return False, "Reset link has expired. Request a new one."
 
