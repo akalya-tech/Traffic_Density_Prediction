@@ -40,7 +40,7 @@ TRAFFIX is an intelligent traffic monitoring web application developed using Pyt
 - Provides a traffic location monitoring interface.
 - Supports configured traffic locations.
 
-### 📑 7. Traffic Reports
+###  7. Traffic Reports
 - Displays traffic analysis reports.
 - Helps users review traffic statistics and prediction results.
 
