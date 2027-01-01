@@ -8,8 +8,6 @@ from pathlib import Path
 import streamlit as st
 from PIL import Image, ImageOps
 
-import sklearn
-
 BASE_DIR = Path(__file__).parent
 logo = Image.open(BASE_DIR / "assets" / "logo.jpg")
 
@@ -19,8 +17,6 @@ st.set_page_config(
     page_icon=logo,
     layout="wide"
 )
-
-st.write("Cloud scikit-learn version:", sklearn.__version__)
 
 import pandas as pd
 import joblib
@@ -1284,7 +1280,7 @@ def render_vehicle_detection():
 
     try:
         detector = load_vehicle_detector()
-    except ImportError as exc:          # change 1: added "as exc"
+    except ImportError:
         st.markdown(
             note(
                 "The detection library is not installed",
@@ -1292,7 +1288,6 @@ def render_vehicle_detection():
             ),
             unsafe_allow_html=True,
         )
-        st.exception(exc)               # change 2: new line
         return
     except Exception as exc:
         st.markdown(
@@ -1309,7 +1304,7 @@ def render_vehicle_detection():
     try:
         from streamlit_webrtc import webrtc_streamer
         from detection.live import LiveVehicleProcessor
-    except ImportError as exc:
+    except ImportError:
         st.markdown(
             note(
                 "The live camera library is not installed",
@@ -1318,7 +1313,6 @@ def render_vehicle_detection():
             ),
             unsafe_allow_html=True,
         )
-        st.exception(exc)
         return
 
     locations = store.list_locations()
