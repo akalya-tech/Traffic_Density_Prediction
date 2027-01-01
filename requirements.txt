@@ -14,3 +14,5 @@ qrcode[pil]
 Pillow
 ultralytics
 opencv-python-headless
+streamlit-webrtc
+av
