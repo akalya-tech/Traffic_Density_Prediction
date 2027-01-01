@@ -15,8 +15,20 @@ DEFAULT_MODEL_NAME = "yolov8n.pt"  # standard COCO model, downloaded automatical
 
 # Class names that count as vehicles. If a custom model uses none of these names,
 # every class that model knows is counted instead.
-VEHICLE_NAMES = {"bicycle", "car", "motorcycle", "bus", "truck", "van", "vehicle"}
-
+VEHICLE_NAMES = {
+    "ambulance",
+    "auto",
+    "bicycle",
+    "bike",
+    "bus",
+    "car",
+    "human_powered",
+    "pickup",
+    "tempo",
+    "tractor",
+    "truck",
+    "van",
+}
 
 @dataclass
 class Detector:

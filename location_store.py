@@ -15,7 +15,7 @@ from pathlib import Path
 DB_PATH = Path(__file__).resolve().parent / "data" / "traffix.db"
 
 STATUSES = ["Planned", "Active", "Inactive"]
-SOURCES = ["live", "snapshot"]
+SOURCES = ["live", "snapshot", "upload"]
 
 DEFAULT_LOCATIONS = [
     "Erode Bus Stand",

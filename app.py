@@ -1275,7 +1275,7 @@ def breakdown_text(breakdown):
 def render_vehicle_detection():
     page_header(
         "Vehicle Detection",
-        "Detect vehicles from your camera and save readings to a monitoring location.",
+        "Detect vehicles from your camera or an image and save readings to a monitoring location.",
     )
 
     try:
@@ -1361,7 +1361,42 @@ def render_vehicle_detection():
             key="vd_conf",
             help="Higher values keep only detections the model is more sure about.",
         )
-        live_tab, snap_tab = st.tabs(["Live Camera", "Snapshot"])
+        live_tab, snap_tab, upload_tab = st.tabs(["Live Camera", "Snapshot", "Upload Image"])
+
+        # ----- upload image (also before the live loop, which blocks the script) -----
+        with upload_tab:
+            uploaded = st.file_uploader(
+                "Choose a traffic image", type=["jpg", "jpeg", "png"], key="vd_upload"
+            )
+            if uploaded is not None:
+                upload_bytes = uploaded.getvalue()
+                try:
+                    with st.spinner("Detecting vehicles..."):
+                        annotated, counts = run_image_detection(upload_bytes, conf, detector)
+                except OSError:
+                    st.error("This file could not be read as an image. Please choose another one.")
+                else:
+                    show_image_results(
+                        {
+                            "conf": conf,
+                            "original": upload_bytes,
+                            "annotated": annotated,
+                            "counts": counts,
+                        }
+                    )
+                    st.write("")
+                    if st.button(
+                        f"Save this reading to {location_name}" if location_name else "Save this reading",
+                        key="vd_upload_save",
+                        type="primary",
+                        disabled=location_id is None,
+                        use_container_width=True,
+                    ):
+                        try:
+                            total = store.add_detection(location_id, "upload", counts)
+                            st.success(f"Saved {total} vehicle(s) to {location_name}.")
+                        except store.LocationError as exc:
+                            st.error(str(exc))
 
         # ----- snapshot (written first because the live loop below blocks the script) -----
         with snap_tab:
