@@ -1284,7 +1284,7 @@ def render_vehicle_detection():
 
     try:
         detector = load_vehicle_detector()
-    except ImportError:
+    except ImportError as exc:          # change 1: added "as exc"
         st.markdown(
             note(
                 "The detection library is not installed",
@@ -1292,6 +1292,7 @@ def render_vehicle_detection():
             ),
             unsafe_allow_html=True,
         )
+        st.exception(exc)               # change 2: new line
         return
     except Exception as exc:
         st.markdown(
@@ -1308,7 +1309,7 @@ def render_vehicle_detection():
     try:
         from streamlit_webrtc import webrtc_streamer
         from detection.live import LiveVehicleProcessor
-    except ImportError:
+    except ImportError as exc:
         st.markdown(
             note(
                 "The live camera library is not installed",
@@ -1317,6 +1318,7 @@ def render_vehicle_detection():
             ),
             unsafe_allow_html=True,
         )
+        st.exception(exc)
         return
 
     locations = store.list_locations()
